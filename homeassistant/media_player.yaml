@@ -1,0 +1,72 @@
+# ---------------------------------------------------------------------------
+# Bose V35 - single media player entity
+#
+# Wraps the ESPHome entities into one standard media card with power,
+# volume slider, mute and source dropdown.
+#
+# HOW TO INSTALL
+#   1. Open configuration.yaml (File editor or Studio Code Server add-on)
+#   2. Paste the block below at the end
+#      -> If you ALREADY have a "media_player:" line, do not add a second one.
+#         Just add the "- platform: universal" list item under the existing key.
+#   3. Developer tools -> YAML -> Check configuration
+#   4. Restart Home Assistant
+#
+# Result: media_player.bose_v35
+# ---------------------------------------------------------------------------
+
+media_player:
+  - platform: universal
+    name: Bose V35
+    unique_id: bose_v35_universal
+    device_class: receiver
+
+    state_template: >
+      {{ 'on' if is_state('binary_sensor.bose_v35_power', 'on') else 'off' }}
+
+    attributes:
+      is_volume_muted: binary_sensor.bose_v35_muted
+      volume_level: sensor.bose_v35_volume_fraction
+      source: select.bose_v35_source
+      source_list: select.bose_v35_source|options
+
+    commands:
+      turn_on:
+        action: button.press
+        target:
+          entity_id: button.bose_v35_power_on
+
+      turn_off:
+        action: button.press
+        target:
+          entity_id: button.bose_v35_power_off
+
+      volume_up:
+        action: button.press
+        target:
+          entity_id: button.bose_v35_volume_up
+
+      volume_down:
+        action: button.press
+        target:
+          entity_id: button.bose_v35_volume_down
+
+      volume_mute:
+        action: button.press
+        target:
+          entity_id: button.bose_v35_mute
+
+      # HA hands us 0.0-1.0, the console wants 0-100
+      volume_set:
+        action: number.set_value
+        target:
+          entity_id: number.bose_v35_volume
+        data:
+          value: "{{ (volume_level * 100) | round(0) }}"
+
+      select_source:
+        action: select.select_option
+        target:
+          entity_id: select.bose_v35_source
+        data:
+          option: "{{ source }}"

@@ -1,0 +1,402 @@
+substitutions:
+  devicename: bose-remote
+
+esphome:
+  name: ${devicename}
+  friendly_name: Bose V35
+  on_boot:
+    priority: -100
+    then:
+      - delay: 5s
+      - script.execute: { id: bose_enable_echo }
+
+esp32:
+  board: esp32dev
+  framework:
+    type: arduino
+
+logger:
+  level: DEBUG
+  baud_rate: 0
+
+api:
+  encryption:
+    key: !secret api_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "bose-remote fallback"
+    password: !secret ap_password
+
+captive_portal:
+
+uart:
+  id: bose_uart
+  tx_pin: GPIO17
+  rx_pin: GPIO16
+  baud_rate: 19200
+  data_bits: 8
+  parity: NONE
+  stop_bits: 1
+  rx_buffer_size: 512
+
+globals:
+  - id: bose_q
+    type: std::vector<std::vector<uint8_t>>
+    restore_value: no
+  - id: bose_ready
+    type: bool
+    restore_value: no
+    initial_value: "true"
+  - id: last_tx_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: "0"
+  - id: last_src
+    type: uint8_t
+    restore_value: no
+    initial_value: "255"
+  - id: last_vol
+    type: int
+    restore_value: no
+    initial_value: "-1"
+
+script:
+  # Build a packet and queue it. Framing: [len][00][op_hi][op_lo][payload..][xor]
+  - id: bose_send
+    mode: parallel
+    max_runs: 16
+    parameters:
+      op_hi: int
+      op_lo: int
+      payload_hex: string
+    then:
+      - lambda: |-
+          auto nib = [](char c) -> int {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            return -1;
+          };
+          std::vector<uint8_t> pl;
+          int hi = -1;
+          for (char c : payload_hex) {
+            int m = nib(c);
+            if (m < 0) continue;
+            if (hi < 0) hi = m; else { pl.push_back((uint8_t)((hi << 4) | m)); hi = -1; }
+          }
+          std::vector<uint8_t> pkt;
+          pkt.push_back((uint8_t)(4 + pl.size() + 1));
+          pkt.push_back(0x00);
+          pkt.push_back((uint8_t)op_hi);
+          pkt.push_back((uint8_t)op_lo);
+          for (auto b : pl) pkt.push_back(b);
+          uint8_t cs = 0;
+          for (auto b : pkt) cs ^= b;
+          pkt.push_back(cs);
+          if (id(bose_q).size() < 12) id(bose_q).push_back(pkt);
+          else ESP_LOGW("bose", "queue full, dropping command");
+
+  # Same as bose_send but jumps the queue - used for live volume tracking
+  - id: bose_send_front
+    mode: parallel
+    max_runs: 16
+    parameters:
+      op_hi: int
+      op_lo: int
+      payload_hex: string
+    then:
+      - lambda: |-
+          auto nib = [](char c) -> int {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            return -1;
+          };
+          std::vector<uint8_t> pl;
+          int hi = -1;
+          for (char c : payload_hex) {
+            int m = nib(c);
+            if (m < 0) continue;
+            if (hi < 0) hi = m; else { pl.push_back((uint8_t)((hi << 4) | m)); hi = -1; }
+          }
+          std::vector<uint8_t> pkt;
+          pkt.push_back((uint8_t)(4 + pl.size() + 1));
+          pkt.push_back(0x00);
+          pkt.push_back((uint8_t)op_hi);
+          pkt.push_back((uint8_t)op_lo);
+          for (auto b : pl) pkt.push_back(b);
+          uint8_t cs = 0;
+          for (auto b : pkt) cs ^= b;
+          pkt.push_back(cs);
+          // drop any queued volume-set that has not gone out yet - it is stale
+          auto &q = id(bose_q);
+          for (auto it = q.begin(); it != q.end(); ) {
+            if (it->size() >= 5 && (*it)[2] == 0x01 && (*it)[3] == 0x15 && (*it)[4] == 0x01) it = q.erase(it);
+            else ++it;
+          }
+          q.insert(q.begin(), pkt);
+
+  # Ask for volume, source (=power) and mute
+  - id: bose_poll
+    mode: restart
+    then:
+      - script.execute: { id: bose_send, op_hi: 0x01, op_lo: 0x15, payload_hex: "00 1E" }
+      - script.execute: { id: bose_send, op_hi: 0x01, op_lo: 0x0A, payload_hex: "00 18 18" }
+      - script.execute: { id: bose_send, op_hi: 0x01, op_lo: 0x11, payload_hex: "00 02 00" }
+
+  # Console forgets this on every reboot, so we re-send it
+  - id: bose_enable_echo
+    mode: restart
+    then:
+      - script.execute: { id: bose_send, op_hi: 0x01, op_lo: 0x1B, payload_hex: "01 0D" }
+
+interval:
+  # RX parser + TX pump
+  - interval: 20ms
+    then:
+      - lambda: |-
+          static std::vector<uint8_t> buf;
+          bool refresh = false;
+
+          while (id(bose_uart).available()) {
+            uint8_t b;
+            if (!id(bose_uart).read_byte(&b)) break;
+            if (buf.empty() && b == 0x00) continue;
+            buf.push_back(b);
+            if (buf.size() > 96) { buf.clear(); continue; }
+            if (buf.size() < 4 || buf.size() < buf[0]) continue;
+
+            const uint8_t st = buf[1], oh = buf[2], ol = buf[3];
+            { std::string h; char t[4];
+              for (auto v : buf) { snprintf(t, sizeof(t), "%02X ", v); h += t; }
+              ESP_LOGI("bose", "RX <- %s", h.c_str()); }
+
+            if (oh == 0x01 && ol == 0x00) {              // Ready
+              id(bose_ready) = true;
+            } else if (st & 0x40) {                      // Error
+              ESP_LOGW("bose", "error pkt op=%02X%02X", oh, ol);
+              id(bose_ready) = true;
+            } else if (oh == 0x01 && ol == 0x15 && buf.size() >= 5) {
+              int v = buf[4];
+              if (v >= 0 && v <= 100 && v != id(last_vol)) {
+                id(last_vol) = v;
+                id(bose_volume).publish_state((float)v);
+                // HA media players want 0.0-1.0, our slider is 0-100
+                id(bose_volume_frac).publish_state(v / 100.0f);
+              }
+            } else if (oh == 0x01 && ol == 0x0A && buf.size() >= 5) {
+              uint8_t src = buf[4];
+              id(bose_power).publish_state(src != 0x00);
+              const char *nm = nullptr;
+              switch (src) {
+                case 0x00: nm = "Off"; break;
+                case 0x04: nm = "FM"; break;
+                case 0x05: nm = "AM"; break;
+                case 0x09: nm = "Input 1"; break;
+                case 0x0A: nm = "Input 2"; break;
+                case 0x0B: nm = "Input 3"; break;
+                case 0x0C: nm = "Input 4"; break;
+                case 0x0D: nm = "Input 5"; break;
+                case 0x0E: nm = "TV"; break;
+                case 0x0F: nm = "USB"; break;
+                case 0x10: nm = "iPod"; break;
+                case 0x11: nm = "Unify menu"; break;
+                case 0x12: nm = "Boselink 1"; break;
+                case 0x13: nm = "Boselink 2"; break;
+                case 0x15: nm = "Front HDMI"; break;
+                case 0x16: nm = "Front AV"; break;
+                case 0x17: nm = "System info"; break;
+                default: break;
+              }
+              if (src != id(last_src)) {
+                id(last_src) = src;
+                char rawhex[8];
+                snprintf(rawhex, sizeof(rawhex), "0x%02X", src);
+                id(bose_source_raw).publish_state(rawhex);
+                if (nm) id(bose_source).publish_state(nm);
+                else ESP_LOGW("bose", "unmapped source enumerator 0x%02X", src);
+              }
+            } else if (oh == 0x01 && ol == 0x11 && buf.size() >= 6) {
+              id(bose_muted).publish_state((buf[5] & 0x01) != 0);
+            } else if (oh == 0x01 && ol == 0x04) {       // key press notification
+              refresh = true;
+            }
+            buf.clear();
+          }
+
+          // someone touched the physical remote -> re-read state
+          if (refresh) id(bose_poll).execute();
+
+          // watchdog: never wedge waiting for a Ready that never comes
+          uint32_t now = millis();
+          if (!id(bose_ready) && (now - id(last_tx_ms) > 400)) id(bose_ready) = true;
+
+          // pump one queued packet per Ready
+          if (id(bose_ready) && !id(bose_q).empty()) {
+            auto pkt = id(bose_q).front();
+            id(bose_q).erase(id(bose_q).begin());
+            id(bose_ready) = false;
+            id(last_tx_ms) = now;
+            id(bose_uart).write_array(pkt.data(), pkt.size());
+            { std::string h; char t[4];
+              for (auto v : pkt) { snprintf(t, sizeof(t), "%02X ", v); h += t; }
+              ESP_LOGI("bose", "TX -> %s (q=%d)", h.c_str(), (int)id(bose_q).size()); }
+          }
+
+  - interval: 5s
+    then:
+      - script.execute: { id: bose_poll }
+
+number:
+  - platform: template
+    name: "Volume"
+    id: bose_volume
+    icon: "mdi:volume-high"
+    min_value: 0
+    max_value: 100
+    step: 1
+    optimistic: false
+    mode: slider
+    set_action:
+      - lambda: |-
+          char p[8];
+          snprintf(p, sizeof(p), "01 %02X", (int)x);
+          id(bose_send_front)->execute(0x01, 0x15, std::string(p));
+          id(last_vol) = (int) x;
+          id(bose_volume).publish_state(x);
+          id(bose_volume_frac).publish_state(x / 100.0f);
+
+binary_sensor:
+  - platform: template
+    name: "Power"
+    id: bose_power
+    device_class: power
+
+  - platform: template
+    name: "Muted"
+    id: bose_muted
+    icon: "mdi:volume-off"
+
+button:
+  - platform: restart
+    name: "Restart"
+
+  - platform: template
+    name: "Power ON"
+    icon: "mdi:power-on"
+    on_press:
+      - script.execute: { id: bose_send, op_hi: 0x01, op_lo: 0x04, payload_hex: "8C 01 14 00 00" }
+      - delay: 600ms
+      - script.execute: { id: bose_poll }
+
+  - platform: template
+    name: "Power OFF"
+    icon: "mdi:power-off"
+    on_press:
+      - script.execute: { id: bose_send, op_hi: 0x01, op_lo: 0x04, payload_hex: "CC 01 14 00 00" }
+      - delay: 600ms
+      - script.execute: { id: bose_poll }
+
+  - platform: template
+    name: "Volume Up"
+    icon: "mdi:volume-plus"
+    on_press:
+      - script.execute: { id: bose_send, op_hi: 0x01, op_lo: 0x04, payload_hex: "03 01 14 00 00" }
+      - delay: 300ms
+      - script.execute: { id: bose_poll }
+
+  - platform: template
+    name: "Volume Down"
+    icon: "mdi:volume-minus"
+    on_press:
+      - script.execute: { id: bose_send, op_hi: 0x01, op_lo: 0x04, payload_hex: "02 01 14 00 00" }
+      - delay: 300ms
+      - script.execute: { id: bose_poll }
+
+  - platform: template
+    name: "Mute"
+    icon: "mdi:volume-mute"
+    on_press:
+      - script.execute: { id: bose_send, op_hi: 0x01, op_lo: 0x04, payload_hex: "01 01 14 00 00" }
+      - delay: 300ms
+      - script.execute: { id: bose_poll }
+
+  - platform: template
+    name: "Query Version"
+    icon: "mdi:information-outline"
+    on_press:
+      - script.execute: { id: bose_send, op_hi: 0x04, op_lo: 0x01, payload_hex: "" }
+
+select:
+  - platform: template
+    name: "Source"
+    id: bose_source
+    icon: "mdi:import"
+    optimistic: false
+    options:
+      - "Off"
+      - "TV"
+      - "Input 1"
+      - "Input 2"
+      - "Input 3"
+      - "Input 4"
+      - "Input 5"
+      - "Front HDMI"
+      - "Front AV"
+      - "USB"
+      - "iPod"
+      - "FM"
+      - "AM"
+      - "Boselink 1"
+      - "Boselink 2"
+      - "Unify menu"
+      - "System info"
+    set_action:
+      - lambda: |-
+          int k = -1;
+          if      (x == "TV")         k = 0x0E;
+          else if (x == "Input 1")    k = 0xB3;
+          else if (x == "Input 2")    k = 0x12;
+          else if (x == "Input 3")    k = 0x13;
+          else if (x == "Input 4")    k = 0x15;
+          else if (x == "Input 5")    k = 0x52;
+          else if (x == "Front HDMI") k = 0x09;
+          else if (x == "Front AV")   k = 0x0A;
+          else if (x == "USB")        k = 0x08;
+          else if (x == "iPod")       k = 0x07;
+          else if (x == "FM")         k = 0x25;
+          else if (x == "AM")         k = 0x28;
+          else if (x == "Off")        k = 0xCC;   // OFF_ASSERT
+          if (k >= 0) {
+            char pl[20];
+            snprintf(pl, sizeof(pl), "%02X 01 14 00 00", k);
+            id(bose_send)->execute(0x01, 0x04, std::string(pl));
+          } else {
+            ESP_LOGW("bose", "source '%s' is status-only, cannot be selected", x.c_str());
+          }
+      - delay: 1200ms
+      - script.execute: { id: bose_poll }
+
+text_sensor:
+  - platform: template
+    name: "Source raw"
+    id: bose_source_raw
+    icon: "mdi:hexadecimal"
+    entity_category: diagnostic
+    update_interval: never
+
+sensor:
+  - platform: template
+    name: "Volume fraction"
+    id: bose_volume_frac
+    icon: "mdi:volume-medium"
+    entity_category: diagnostic
+    accuracy_decimals: 2
+    update_interval: never
