@@ -36,7 +36,7 @@ connector, labelled **DATA**.
 
 Serial parameters: **19200 baud, 8 data bits, no parity, 1 stop bit, no flow control.**
 
-The line sits at 0 V when idle — that is normal and not a fault.
+The line sits at 0 V when idle. That is normal and not a fault.
 
 ## Wiring
 

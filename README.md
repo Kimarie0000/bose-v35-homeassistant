@@ -9,8 +9,8 @@ required.
 
 ## Why
 
-The Lifestyle V35 predates SoundTouch and has **no network interface at all** —
-no Ethernet, no Wi-Fi. Home Assistant's Bose integrations cannot see it, and IR
+The Lifestyle V35 predates SoundTouch and has **no network interface at all**: no
+Ethernet, no Wi-Fi. Home Assistant's Bose integrations cannot see it, and IR
 control is one-way with no idea of the system's actual state.
 
 The console does, however, expose a documented RS-232 control interface that
@@ -22,7 +22,7 @@ somebody presses a button on the physical remote.
 
 **Controls**
 
-* Power on / off — discrete asserts, not a toggle
+* Power on / off (discrete asserts, not a toggle)
 * Volume slider, absolute 0–100
 * Volume up / down, mute
 * Source selection
@@ -46,7 +46,7 @@ bill of materials, wiring diagram and gotchas.
 | Item | Note |
 |------|------|
 | ESP32 devkit | any board |
-| MAX3232 module | **not** MAX232 — the port is true ±12 V RS-232 |
+| MAX3232 module | **not** MAX232; the port is true ±12 V RS-232 |
 | DB9 → screw terminal breakout | if your MAX3232 board has a DB9 socket |
 | 3.5 mm stereo (TRS) → bare wire pigtail | 3-pole |
 | 4 × female–female jumpers, USB PSU | |
@@ -62,7 +62,7 @@ Console DATA jack  ->  MAX3232  ->  ESP32  ->  Wi-Fi  ->  Home Assistant
 1. Wire it up per [docs/hardware.md](docs/hardware.md).
 2. Copy `esphome/secrets.yaml.example` to `secrets.yaml` and fill it in.
 3. Flash `esphome/bose-remote.yaml` over USB once. Everything after that is OTA.
-4. Add the device in Home Assistant — it is auto-discovered.
+4. Add the device in Home Assistant. It is auto-discovered.
 5. Power the console **on** (not standby) and press **Query Version**. A reply
    like `DEF.02.21.00.r13184` confirms the whole chain works.
 
@@ -93,8 +93,8 @@ Highlights:
 
 * 19200 8N1, packets are `[len][status][opcode×2][payload][XOR checksum]`
 * Volume is absolute 0–100, not step-only
-* Power state is derived from the source enumerator — `RmStatus` reports on/off
-  only for expansion rooms, not the main room
+* Power state is derived from the source enumerator, because `RmStatus` reports
+  on/off only for expansion rooms, not the main room
 * Key-press notifications reset to disabled on every console reboot
 
 ## Credits
@@ -102,8 +102,8 @@ Highlights:
 Packet framing and the queue-and-Ready approach build on
 [eventai/ESPHome_Bose_ESP32-RS232](https://github.com/eventai/ESPHome_Bose_ESP32-RS232),
 which implements command sending for the same consoles. This project adds the
-state-reporting half — volume, power, mute and source read back from the console
-— plus Home Assistant entities for them.
+state-reporting half: volume, power, mute and source read back from the
+console, plus Home Assistant entities for them.
 
 Protocol reference: *Installers Guide to the Bose Serial Interface for Bose AV20,
 AV35 and AVM Home Theater Control Consoles*, v1.01, Bose Corporation, 2010. Not

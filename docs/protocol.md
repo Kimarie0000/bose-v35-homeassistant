@@ -16,14 +16,14 @@ The console must be running software **v1.1 or later**. Verified working against
 [length] [status] [opcode_hi] [opcode_lo] [payload...] [checksum]
 ```
 
-* `length` — total bytes in the packet, including itself and the checksum
-* `status` — must be `0x00` in packets sent by the client
-* `checksum` — XOR of every preceding byte in the packet
+* `length`: total bytes in the packet, including itself and the checksum
+* `status`: must be `0x00` in packets sent by the client
+* `checksum`: XOR of every preceding byte in the packet
 * Leading `0x00` bytes on receive are idle padding and should be skipped
 
 The console answers a command with an optional response packet followed by a
 **Ready** packet (`opcode 01 00`). A client must wait for Ready before sending
-the next command. A Ready means "accepted", not "completed" — query if you need
+the next command. A Ready means "accepted", not "completed". Query if you need
 to confirm a state change.
 
 An error is signalled by bit `0x40` in the status byte.
@@ -40,7 +40,7 @@ An error is signalled by bit `0x40` in the status byte.
 | Enable key-press echo | `07 00 01 1B 01 0D 11` | Ready only |
 | Key press | `0A 00 01 04 <key> 01 14 00 00 <cs>` | Ready only |
 
-Volume is **absolute, 0–100** — not step-only.
+Volume is **absolute, 0–100**, not step-only.
 
 Power state is derived from the zone source: enumerator `0x00` means the zone is
 off. `RmStatus` reports on/off for expansion rooms but **only mute is valid for
